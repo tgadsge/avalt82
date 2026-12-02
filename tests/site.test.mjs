@@ -1,49 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {start} from './helpers.mjs';
+import {createServer, config} from '../server.mjs';
 
-test('serves the site with strict security headers and blocks private files', async () => {
-  const t = await start();
+async function start(env = {}) {
+  const s = createServer(config({PORT: '0', ...env}));
+  await new Promise(r => s.listen(0, '127.0.0.1', r));
+  return {s, base: `http://127.0.0.1:${s.address().port}`};
+}
+
+test('serves the shop, legal pages and health check with security headers', async () => {
+  const {s, base} = await start();
   try {
-    const home = await fetch(`${t.base}/`);
+    const home = await fetch(base + '/');
     assert.equal(home.status, 200);
-    assert.match(await home.text(), /Авторынок/);
-    assert.match(home.headers.get('content-security-policy'), /script-src 'self'/);
-    assert.match(home.headers.get('content-security-policy'), /frame-ancestors https:\/\/web\.telegram\.org/);
-    assert.equal(home.headers.get('x-robots-tag'), 'noindex, nofollow');
-    for (const p of ['/images/a-0001-1.webp', '/images/a-0001-5.webp', '/style.css', '/app.js', '/data.json', '/favicon.svg', '/fonts/russo-one-cyrillic-400-normal.woff2', '/admin', '/policies.js', '/privacy.html', '/terms.html', '/cookies.html', '/privacy', '/terms'])
-      assert.equal((await fetch(t.base + p)).status, 200, p);
-    for (const p of ['/server.mjs', '/../package.json', '/%2e%2e/server.mjs', '/images/README.md', '/leads.sqlite', '/fonts/../data.json.bak'])
-      assert.equal((await fetch(t.base + p)).status, 404, p);
-    assert.deepEqual(await (await fetch(`${t.base}/api/health`)).json(), {ok: true});
-    const privacy = await (await fetch(`${t.base}/privacy`)).text();
-    assert.match(privacy, /Политика конфиденциальности/); assert.match(privacy, /94-V/); assert.match(privacy, /t\.me\/joinchat/);
-    assert.match(await (await fetch(`${t.base}/terms.html`)).text(), /Правила размещения объявлений/);
-    assert.equal((await (await fetch(`${t.base}/api/config`)).json()).bot, '');
-    assert.match(home.headers.get('content-security-policy'), /script-src 'self' https:\/\/telegram\.org/);
-    assert.match(await (await fetch(`${t.base}/robots.txt`)).text(), /Disallow: \//);
-  } finally { await t.stop(); }
+    assert.match(home.headers.get('content-security-policy'), /frame-ancestors 'self' https:\/\/web\.telegram\.org/);
+    const html = await home.text();
+    assert.match(html, /JEF-TECH SOLAR ENERGY/);
+    assert.match(html, /tel:\+2347067797669/);
+    assert.match(html, /t\.me\/jeftechsolarenergy/);
+    for (const p of ['/privacy', '/privacy.html', '/terms', '/terms.html', '/imprint', '/imprint.html', '/favicon.svg', '/site.json']) assert.equal((await fetch(base + p)).status, 200, p);
+    const privacy = await (await fetch(base + '/privacy.html')).text();
+    assert.match(privacy, /Nigeria Data Protection Act 2023/);
+    assert.match(privacy, /NDPC/);
+    assert.match(await (await fetch(base + '/terms.html')).text(), /Returns and refunds/);
+    assert.deepEqual(await (await fetch(base + '/api/health')).json(), {ok: true});
+  } finally { s.close(); }
 });
 
-test('indexing can be enabled for the public launch', async () => {
-  const t = await start({allowIndexing: true, publicOrigin: 'https://avto.example'});
+test('blocks unknown files and other methods', async () => {
+  const {s, base} = await start();
   try {
-    const r = await fetch(`${t.base}/`);
-    assert.equal(r.headers.get('x-robots-tag'), null);
-    assert.match(await (await fetch(`${t.base}/robots.txt`)).text(), /Sitemap: https:\/\/avto\.example\/sitemap\.xml/);
-    assert.equal((await fetch(`${t.base}/admin`)).headers.get('x-robots-tag'), 'noindex, nofollow');
-  } finally { await t.stop(); }
+    for (const p of ['/server.mjs', '/../server.mjs', '/package.json', '/bot/worker.mjs', '/nope']) assert.equal((await fetch(base + p)).status, 404, p);
+    assert.equal((await fetch(base + '/', {method: 'POST'})).status, 405);
+  } finally { s.close(); }
 });
 
-test('private preview key hides the site until the full link is opened', async () => {
-  const key = 'a'.repeat(20) + 'B_c-' + 'd'.repeat(12);
-  const t = await start({previewKey: key});
+test('robots and sitemap follow JEF_ALLOW_INDEXING', async () => {
+  let t = await start();
+  try { assert.match(await (await fetch(t.base + '/robots.txt')).text(), /Disallow: \//); } finally { t.s.close(); }
+  t = await start({JEF_ALLOW_INDEXING: 'true', JEF_PUBLIC_ORIGIN: 'https://jef.example'});
   try {
-    assert.equal((await fetch(`${t.base}/`)).status, 401);
-    assert.equal((await fetch(`${t.base}/api/health`)).status, 200);
-    const r = await fetch(`${t.base}/?preview=${key}`, {redirect: 'manual'});
-    assert.equal(r.status, 303);
-    const cookie = r.headers.get('set-cookie').split(';')[0];
-    assert.equal((await fetch(`${t.base}/`, {headers: {cookie}})).status, 200);
-  } finally { await t.stop(); }
+    assert.match(await (await fetch(t.base + '/robots.txt')).text(), /Sitemap: https:\/\/jef\.example\/sitemap\.xml/);
+    assert.match(await (await fetch(t.base + '/sitemap.xml')).text(), /https:\/\/jef\.example\/privacy\.html/);
+  } finally { t.s.close(); }
 });
